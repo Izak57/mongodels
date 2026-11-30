@@ -77,6 +77,14 @@ class StructuredCollection(Generic[StructureT]):
         self.typestrict: bool = True
         self.primary_key = primary_key
 
+        self.bulk_write = self.col.bulk_write
+        self.drop = self.col.drop
+        self.options = self.col.options
+        self.distinct = self.col.distinct
+        self.update_search_index = self.col.update_search_index
+
+        self.count = self.count_documents
+
 
     def _deseri(self, obj: Any) -> StructureT | None:
         if obj is None:
@@ -102,6 +110,21 @@ class StructuredCollection(Generic[StructureT]):
                        **kwargs) -> StructureT | None:
         doc = await self.col.find_one(filter, **kwargs)
         return self._deseri(doc)
+
+
+    async def get(self,
+                  id: Any,
+                  **kwargs) -> StructureT | None:
+        key = self.primary_key or "_id"
+        obj = await self.find_one({key: id}, **kwargs)
+        return obj
+
+
+    async def count_documents(self,
+                              filter: dict[str, Any],
+                              **kwargs) -> int:
+        n = await self.col.count_documents(filter, **kwargs)
+        return n
 
 
     async def insert_many(self,
@@ -320,6 +343,11 @@ class DBCursor(BaseCursor[StructureT], Generic[StructureT]):
 
     def skip(self, n: int) -> Self:
         self.cursor = self.cursor.skip(n)
+        return self
+
+
+    def project(self, projection: dict[str, Any]) -> Self:
+        self.cursor._projection = projection
         return self
 
 
