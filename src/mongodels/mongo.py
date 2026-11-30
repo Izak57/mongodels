@@ -80,15 +80,10 @@ class StructuredCollection(Generic[StructureT]):
 
     def find(self,
              filter: dict[str, Any],
-             *,
-             projection: dict[str, Any] | None = None,
-             skip: int = 0,
-             limit: int = -1) -> DBCursor[StructureT]:
+             **kwargs) -> DBCursor[StructureT]:
         cursor = self.collection.find(
             filter=filter,
-            projection=projection,
-            skip=skip,
-            limit=limit
+            **kwargs
         )
 
         return DBCursor(cursor,
@@ -98,24 +93,27 @@ class StructuredCollection(Generic[StructureT]):
 
     async def find_one(self,
                        filter: dict[str, Any],
-                       *,
-                       projection: dict[str, Any] | None = None) -> StructureT | None:
-        doc = await self.collection.find_one(filter, projection=projection)
+                       **kwargs) -> StructureT | None:
+        doc = await self.collection.find_one(filter, **kwargs)
         if doc is None:
             return None
 
         return deserialize(doc, self.model, self.typestrict)
 
 
-    async def insert_many(self, objs: list[StructureT | dict[str, Any]]) -> InsertManyResult:
+    async def insert_many(self,
+                          objs: list[StructureT | dict[str, Any]],
+                          **kwargs) -> InsertManyResult:
         serialized = [serialize(obj) for obj in objs]
-        result = await self.collection.insert_many(serialized)
+        result = await self.collection.insert_many(serialized, **kwargs)
         return result
 
 
-    async def insert_one(self, obj: StructureT) -> InsertOneResult:
+    async def insert_one(self,
+                         obj: StructureT,
+                         **kwargs) -> InsertOneResult:
         serialized = serialize(obj)
-        result = await self.collection.insert_one(serialized)
+        result = await self.collection.insert_one(serialized, **kwargs)
         return result
 
 
@@ -123,10 +121,13 @@ class StructuredCollection(Generic[StructureT]):
                          filters: dict[str, Any],
                          update: dict[str, Any],
                          *,
-                         upsert: bool = False) -> UpdateResult:
+                         upsert: bool = False,
+                         **kwargs) -> UpdateResult:
         result = await self.collection.update_one(
-            filters, update,
-            upsert=upsert
+            filters,
+            update,
+            upsert=upsert,
+            **kwargs
         )
         return result
 
@@ -135,10 +136,13 @@ class StructuredCollection(Generic[StructureT]):
                           filters: dict[str, Any],
                           update: dict[str, Any],
                           *,
-                          upsert: bool = False) -> UpdateResult:
+                          upsert: bool = False,
+                          **kwargs) -> UpdateResult:
         result = await self.collection.update_many(
-            filters, update,
-            upsert=upsert
+            filters,
+            update,
+            upsert=upsert,
+            **kwargs
         )
         return result
 
@@ -147,34 +151,42 @@ class StructuredCollection(Generic[StructureT]):
                           filters: dict[str, Any],
                           replacement: dict[str, Any],
                           *,
-                          upsert: bool = False) -> UpdateResult:
+                          upsert: bool = False,
+                          **kwargs) -> UpdateResult:
         result = await self.collection.replace_one(
-            filters, replacement,
-            upsert=upsert
+            filters,
+            replacement,
+            upsert=upsert,
+            **kwargs
         )
         return result
 
 
     async def delete_one(self,
-                         filters: dict[str, Any]) -> DeleteResult:
+                         filters: dict[str, Any],
+                         **kwargs) -> DeleteResult:
         result = await self.collection.delete_one(
-            filters
+            filters,
+            **kwargs
         )
         return result
 
 
     async def delete_many(self,
-                          filters: dict[str, Any]) -> DeleteResult:
+                          filters: dict[str, Any],
+                          **kwargs) -> DeleteResult:
         result = await self.collection.delete_many(
-            filters
+            filters,
+            kwargs
         )
         return result
 
 
     async def aggregate(self,
                         pipeline: list[dict[str, Any]],
-                        resultmodel: Type[AggreStructureT] | None = None) -> AggregationCursor[AggreStructureT]:
-        cursor = await self.collection.aggregate(pipeline)
+                        resultmodel: Type[AggreStructureT] | None = None,
+                        **kwargs) -> AggregationCursor[AggreStructureT]:
+        cursor = await self.collection.aggregate(pipeline, **kwargs)
         return AggregationCursor[AggreStructureT](cursor, resultmodel, True)
 
 
