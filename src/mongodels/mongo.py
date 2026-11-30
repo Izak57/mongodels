@@ -281,7 +281,7 @@ class DBCursor(BaseCursor[StructureT], Generic[StructureT]):
 class AggregationCursor(BaseCursor[AggreStructureT | RawData]):
 
     def __init__(self,
-                 cursor: AsyncCursor,
+                 cursor: AsyncCommandCursor,
                  model: Type[AggreStructureT],
                  typestrict: bool = True) -> None:
         super().__init__(
