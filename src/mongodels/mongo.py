@@ -10,6 +10,7 @@ from pymongo.results import (
     UpdateResult, DeleteResult
 )
 from pydantic import BaseModel
+from bson import Code as BsonCode
 
 from .core import Structure
 from .typin import StructureT, AggreStructureT, CursorDataT
@@ -68,10 +69,13 @@ class StructuredCollection(Generic[StructureT]):
 
     def __init__(self,
                  model: Type[StructureT],
-                 collection: AsyncCollection) -> None:
+                 collection: AsyncCollection,
+                 *,
+                 primary_key: str | None = None) -> None:
         self.model = model
         self.collection = collection
         self.typestrict: bool = True
+        self.primary_key = primary_key
 
 
     def find(self,
@@ -92,11 +96,14 @@ class StructuredCollection(Generic[StructureT]):
                         typestrict=self.typestrict)
 
 
-    def find_one(self,
-                 filter: dict[str, Any],
-                 *,
-                 projection: dict[str, Any] | None = None) -> StructureT | None:
-        doc = self.collection.find_one(filter, projection=projection)
+    async def find_one(self,
+                       filter: dict[str, Any],
+                       *,
+                       projection: dict[str, Any] | None = None) -> StructureT | None:
+        doc = await self.collection.find_one(filter, projection=projection)
+        if doc is None:
+            return None
+
         return deserialize(doc, self.model, self.typestrict)
 
 
@@ -255,6 +262,11 @@ class DBCursor(BaseCursor[StructureT], Generic[StructureT]):
             model=model,
             typestrict=typestrict
         )
+
+
+    def where(self, code: str | BsonCode) -> Self:
+        self.cursor = self.cursor.where(code)
+        return self
 
 
     def limit(self, n: int) -> Self:
