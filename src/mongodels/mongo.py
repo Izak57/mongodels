@@ -2,6 +2,9 @@ import asyncio
 
 from typing import Generic, Any, Type, Self, cast
 
+from pymongo.collation import Collation
+from pymongo.errors import InvalidOperation
+
 from pymongo import AsyncMongoClient
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.asynchronous.collection import AsyncCollection
@@ -21,11 +24,27 @@ from .typin import StructureT, AggreStructureT, CursorDataT
 __all__ = [
     "RawData", "deserialize", "serialize",
     "StructuredDatabase", "StructuredCollection",
-    "BaseCursor", "FindCursor", "AggregationCursor"
+    "BaseCursor", "FindCursor", "AggregationCursor",
+    "NoResultFound", "MultipleResultsFound"
 ]
 
 
 type RawData = dict[str, Any]
+type SortKey = str | tuple[str, int | str]
+type SortSpec = str | list[SortKey]
+type IndexHint = str | list[tuple[str, int | str]]
+type CollationSpec = Collation | dict[str, Any] | None
+
+_UNSET = object()
+
+
+class NoResultFound(LookupError):
+    """Raised when FindCursor.one() does not find a document."""
+
+
+class MultipleResultsFound(LookupError):
+    """Raised when a single-result query returns multiple documents."""
+
 
 
 def deserialize(obj: Any,
@@ -349,7 +368,11 @@ class BaseCursor(Generic[CursorDataT]):
 
     async def first(self) -> CursorDataT | None:
         cursor = await self._ensure_cursor()
-        doc = await cursor.next()
+        try:
+            doc = await cursor.next()
+        except StopAsyncIteration:
+            return None
+
         if doc is None:
             return None
 
@@ -390,9 +413,14 @@ class FindCursor(BaseCursor[StructureT], Generic[StructureT]):
         self.skip_offset = skip
         self.projection = projection
 
-        self.sort_data: tuple[Any, int | str | None] | None = None
+        self.sort_data: tuple[SortSpec, int | str | None] | None = None
         self.where_code: str | BsonCode | None = None
         self.batch_s: int | None = None
+
+        self.hint_data: Any = _UNSET
+        self.collation_data: Any = _UNSET
+        self.max_time_ms_value: Any = _UNSET
+        self.comment_value: Any = _UNSET
 
 
     async def _build_cursor(self) -> None:
@@ -417,40 +445,143 @@ class FindCursor(BaseCursor[StructureT], Generic[StructureT]):
         if self.batch_s is not None:
             cursor = cursor.batch_size(self.batch_s)
 
+        if self.hint_data is not _UNSET:
+            cursor = cursor.hint(self.hint_data)
+
+        if self.collation_data is not _UNSET:
+            cursor = cursor.collation(self.collation_data)
+
+        if self.max_time_ms_value is not _UNSET:
+            cursor = cursor.max_time_ms(self.max_time_ms_value)
+
+        if self.comment_value is not _UNSET:
+            cursor = cursor.comment(self.comment_value)
+
         self.cursor = cursor
 
 
     def where(self, code: str | BsonCode) -> Self:
+        if self.cursor is not None:
+            cast(AsyncCursor, self.cursor).where(code)
         self.where_code = code
         return self
 
 
     def limit(self, n: int) -> Self:
+        if self.cursor is not None:
+            cast(AsyncCursor, self.cursor).limit(n)
         self.doc_limit = n
         return self
 
 
     def skip(self, n: int) -> Self:
+        if self.cursor is not None:
+            cast(AsyncCursor, self.cursor).skip(n)
         self.skip_offset = n
         return self
 
 
     def project(self,
                 projection: dict[str, Any] | list[str]) -> Self:
+        if self.cursor is not None:
+            raise InvalidOperation(
+                "Cannot change projection after the cursor has been created."
+            )
         self.projection = projection
         return self
 
 
     def sort(self,
-             key: Any,
+             key: SortSpec,
              direction: int | str | None = None) -> Self:
+        if self.cursor is not None:
+            cursor = cast(AsyncCursor, self.cursor)
+            if direction is None:
+                cursor.sort(key)
+            else:
+                cursor.sort(key, direction)
         self.sort_data = (key, direction)
         return self
 
 
     def batch_size(self, size: int) -> Self:
+        if self.cursor is not None:
+            cast(AsyncCursor, self.cursor).batch_size(size)
         self.batch_s = size
         return self
+
+
+    def hint(self, index: IndexHint | None) -> Self:
+        if self.cursor is not None:
+            cast(AsyncCursor, self.cursor).hint(index)
+        self.hint_data = index
+        return self
+
+
+    def collation(self, collation: CollationSpec) -> Self:
+        if self.cursor is not None:
+            cast(AsyncCursor, self.cursor).collation(collation)
+        self.collation_data = collation
+        return self
+
+
+    def max_time_ms(self, max_time_ms: int | None) -> Self:
+        if self.cursor is not None:
+            cast(AsyncCursor, self.cursor).max_time_ms(max_time_ms)
+        self.max_time_ms_value = max_time_ms
+        return self
+
+
+    def comment(self, comment: Any) -> Self:
+        if self.cursor is not None:
+            cast(AsyncCursor, self.cursor).comment(comment)
+        self.comment_value = comment
+        return self
+
+
+    async def rewind(self) -> Self:
+        if self.cursor is not None:
+            await cast(AsyncCursor, self.cursor).rewind()
+        return self
+
+
+    async def one(self) -> StructureT:
+        docs = await self.to_list(length=2)
+
+        if not docs:
+            raise NoResultFound(
+                "Expected exactly one document, but the query returned none."
+            )
+
+        if len(docs) > 1:
+            raise MultipleResultsFound(
+                "Expected exactly one document, but the query returned more than one."
+            )
+
+        return docs[0]
+
+
+    async def one_or_none(self) -> StructureT | None:
+        docs = await self.to_list(length=2)
+
+        if not docs:
+            return None
+
+        if len(docs) > 1:
+            raise MultipleResultsFound(
+                "Expected at most one document, but the query returned more than one."
+            )
+
+        return docs[0]
+
+
+    async def exists(self) -> bool:
+        cursor = await self._ensure_cursor()
+        try:
+            document = await cursor.next()
+        except StopAsyncIteration:
+            return False
+        return document is not None
 
 
 
