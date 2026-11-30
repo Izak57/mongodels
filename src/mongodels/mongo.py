@@ -26,7 +26,7 @@ def deserialize(obj: Any,
     )
 
 
-def serialize(obj: StructureT | dict[str, Any]) -> dict[str, Any]:
+def serialize(obj: Structure | dict[str, Any]) -> dict[str, Any]:
     if isinstance(obj, BaseModel):
         return obj.model_dump(mode="python")
     return obj
@@ -282,7 +282,7 @@ class AggregationCursor(BaseCursor[AggreStructureT | RawData]):
 
     def __init__(self,
                  cursor: AsyncCommandCursor,
-                 model: Type[AggreStructureT],
+                 model: Type[AggreStructureT] | None,
                  typestrict: bool = True) -> None:
         super().__init__(
             cursor=cursor,
