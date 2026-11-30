@@ -94,15 +94,19 @@ class StructuredCollection(Generic[StructureT]):
 
     def find(self,
              filter: dict[str, Any],
-             **kwargs) -> DBCursor[StructureT]:
-        cursor = self.col.find(
-            filter=filter,
-            **kwargs
-        )
-
-        return DBCursor(cursor,
-                        model=self.model,
-                        typestrict=self.typestrict)
+             projection: dict[str, Any] | None = None,
+             *,
+             limit: int = -1,
+             skip: int = 0,
+             **kwargs) -> FindCursor[StructureT]:
+        cursor = FindCursor(self,
+                            filter,
+                            projection=projection,
+                            limit=limit,
+                            skip=skip,
+                            typestrict=self.typestrict,
+                            params=kwargs)
+        return cursor
 
 
     async def find_one(self,
@@ -237,24 +241,26 @@ class StructuredCollection(Generic[StructureT]):
         return result
 
 
-    async def aggregate(self,
-                        pipeline: list[dict[str, Any]],
-                        resultmodel: Type[AggreStructureT] | None = None,
-                        **kwargs) -> AggregationCursor[AggreStructureT]:
-        cursor = await self.col.aggregate(pipeline, **kwargs)
-        return AggregationCursor[AggreStructureT](cursor, resultmodel, True)
+    def aggregate(self,
+                  pipeline: list[dict[str, Any]],
+                  resultmodel: Type[AggreStructureT] | None = None,
+                  **kwargs) -> AggregationCursor[AggreStructureT]:
+        return AggregationCursor[AggreStructureT](self, pipeline, resultmodel, True)
 
 
 
 class BaseCursor(Generic[CursorDataT]):
 
     def __init__(self,
-                 cursor: AsyncCursor | AsyncCommandCursor,
+                 collection: StructuredCollection,
                  model: Type[Structure] | None,
-                 typestrict: bool = True) -> None:
-        self.cursor = cursor
+                 typestrict: bool = True,
+                 params: dict[str, Any] | None = None) -> None:
+        self.collection = collection
+        self.cursor: AsyncCursor | AsyncCommandCursor | None = None
         self.model = model
         self.typestrict = typestrict
+        self.params = params
 
 
     def __aiter__(self) -> Self:
@@ -262,7 +268,9 @@ class BaseCursor(Generic[CursorDataT]):
 
 
     async def __anext__(self) -> CursorDataT:
-        doc = await self.cursor.__anext__()
+        cursor = await self._ensure_cursor()
+        doc = await cursor.__anext__()
+
         if self.model:
             return cast(
                 CursorDataT,
@@ -279,11 +287,25 @@ class BaseCursor(Generic[CursorDataT]):
         await self.close()
 
 
+    async def _build_cursor(self) -> None:
+        raise NotImplementedError(
+            "This Cursor class need a _build_cursor method")
+
+
+    async def _ensure_cursor(self):
+        if self.cursor is None:
+            await self._build_cursor()
+
+        assert self.cursor
+        return self.cursor
+
+
     async def to_list(
         self,
         length: int | None = None
     ) -> list[CursorDataT]:
-        docs = await self.cursor.to_list(length=length)
+        cursor = await self._ensure_cursor()
+        docs = await cursor.to_list(length=length)
 
         if self.model:
             return [
@@ -301,7 +323,8 @@ class BaseCursor(Generic[CursorDataT]):
 
 
     async def first(self) -> CursorDataT | None:
-        doc = await self.cursor.next()
+        cursor = await self._ensure_cursor()
+        doc = await cursor.next()
         if doc is None:
             return
 
@@ -314,50 +337,71 @@ class BaseCursor(Generic[CursorDataT]):
 
 
     async def close(self) -> None:
-        await self.cursor.close()
+        if self.cursor:
+            await self.cursor.close()
 
 
 
-class DBCursor(BaseCursor[StructureT], Generic[StructureT]):
+class FindCursor(BaseCursor[StructureT], Generic[StructureT]):
 
     def __init__(self,
-                 cursor: AsyncCursor,
-                 model: Type[StructureT],
-                 typestrict: bool = True) -> None:
+                 collection: StructuredCollection,
+                 filter: dict[str, Any],
+                 *,
+                 projection: dict[str, Any] | None = None,
+                 limit: int = -1,
+                 skip: int = 0,
+                 typestrict: bool = True,
+                 params: dict[str, Any] | None = None) -> None:
         super().__init__(
-            cursor=cursor,
-            model=model,
-            typestrict=typestrict
+            collection=collection,
+            model=collection.model,
+            typestrict=typestrict,
+            params=params
         )
+
+        self.doc_limit = limit
+        self.skip_offset = skip
+        self.projection = projection
+
+        self.sort_data: dict[str, int | None] = {}
+        self.where_code: str | BsonCode | None = None
+        self.batch_s: int | None = None
+
+
+    async def _build_cursor(self) -> None:
+        ...
 
 
     def where(self, code: str | BsonCode) -> Self:
-        self.cursor = self.cursor.where(code)
+        self.where_code = code
         return self
 
 
     def limit(self, n: int) -> Self:
-        self.cursor = self.cursor.limit(n)
+        self.doc_limit = n
         return self
 
 
     def skip(self, n: int) -> Self:
-        self.cursor = self.cursor.skip(n)
+        self.skip_offset = n
         return self
 
 
     def project(self, projection: dict[str, Any]) -> Self:
-        self.cursor._projection = projection
+        self.projection = projection
         return self
 
 
-    def sort(self, key, direction = None) -> Self:
-        self.cursor = self.cursor.sort(key, direction)
+    def sort(self,
+             key: str,
+             direction: int | None = None) -> Self:
+        self.sort_data[key] = direction
         return self
 
 
     def batch_size(self, size: int) -> Self:
-        self.cursor = self.cursor.batch_size(size)
+        self.batch_s = size
         return self
 
 
@@ -365,11 +409,14 @@ class DBCursor(BaseCursor[StructureT], Generic[StructureT]):
 class AggregationCursor(BaseCursor[AggreStructureT | RawData]):
 
     def __init__(self,
-                 cursor: AsyncCommandCursor,
+                 collection: StructuredCollection,
+                 pipeline: list[dict[str, Any]],
                  model: Type[AggreStructureT] | None,
                  typestrict: bool = True) -> None:
         super().__init__(
-            cursor=cursor,
+            collection=collection,
             model=model,
             typestrict=typestrict
         )
+
+        self.pipeline = pipeline
