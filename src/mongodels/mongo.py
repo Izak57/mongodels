@@ -78,6 +78,12 @@ class StructuredCollection(Generic[StructureT]):
         self.primary_key = primary_key
 
 
+    def _deseri(self, obj: Any) -> StructureT | None:
+        if obj is None:
+            return None
+        return deserialize(obj, self.model, self.typestrict)
+
+
     def find(self,
              filter: dict[str, Any],
              **kwargs) -> DBCursor[StructureT]:
@@ -95,10 +101,7 @@ class StructuredCollection(Generic[StructureT]):
                        filter: dict[str, Any],
                        **kwargs) -> StructureT | None:
         doc = await self.collection.find_one(filter, **kwargs)
-        if doc is None:
-            return None
-
-        return deserialize(doc, self.model, self.typestrict)
+        return self._deseri(doc)
 
 
     async def insert_many(self,
@@ -160,6 +163,35 @@ class StructuredCollection(Generic[StructureT]):
             **kwargs
         )
         return result
+
+
+    async def find_one_and_update(self,
+                                  filter: dict[str, Any],
+                                  update: dict[str, Any],
+                                  **kwargs):
+        doc = await self.collection.find_one_and_update(
+            filter, update, **kwargs
+        )
+        return self._deseri(doc)
+
+
+    async def find_one_and_delete(self,
+                                  filter: dict[str, Any],
+                                  **kwargs):
+        doc = await self.collection.find_one_and_delete(
+            filter, **kwargs
+        )
+        return self._deseri(doc)
+
+
+    async def find_one_and_replace(self,
+                                   filter: dict[str, Any],
+                                   replacement: dict[str, Any],
+                                   **kwargs):
+        doc = await self.collection.find_one_and_replace(
+            filter, replacement, **kwargs
+        )
+        return self._deseri(doc)
 
 
     async def delete_one(self,
