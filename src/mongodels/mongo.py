@@ -1,9 +1,10 @@
-from typing import Generic, Any, Type, Self
+from typing import Generic, Any, Type, Self, cast
 
 from pymongo import AsyncMongoClient
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.asynchronous.cursor import AsyncCursor
+from pymongo.asynchronous.command_cursor import AsyncCommandCursor
 from pymongo.results import (
     InsertOneResult, InsertManyResult,
     UpdateResult, DeleteResult
@@ -11,10 +12,10 @@ from pymongo.results import (
 from pydantic import BaseModel
 
 from .core import Structure
-from .typin import StructureT, AggreStructureT
+from .typin import StructureT, AggreStructureT, CursorDataT
 
 
-type Collection = str
+type RawData = dict[str, Any]
 
 
 def deserialize(obj: Any,
@@ -45,7 +46,7 @@ class StructuredDatabase:
         if uri:
             self.mongoclient = AsyncMongoClient(uri)
         else:
-            self.mongoclient = mongoclient
+            self.mongoclient = cast(AsyncMongoClient, mongoclient)
 
         if isinstance(database, str):
             self.database = self.mongoclient.get_database(database)
@@ -165,16 +166,17 @@ class StructuredCollection(Generic[StructureT]):
 
     async def aggregate(self,
                         pipeline: list[dict[str, Any]],
-                        resultmodel: Type[AggreStructureT] | None = None) -> DBCursor[AggreStructureT]:
+                        resultmodel: Type[AggreStructureT] | None = None) -> AggregationCursor[AggreStructureT]:
         cursor = await self.collection.aggregate(pipeline)
-        return DBCursor(cursor, resultmodel, True)
+        return AggregationCursor[AggreStructureT](cursor, resultmodel, True)
 
 
-class DBCursor(Generic[StructureT]):
+
+class BaseCursor(Generic[CursorDataT]):
 
     def __init__(self,
-                 cursor: AsyncCursor,
-                 model: Type[StructureT],
+                 cursor: AsyncCursor | AsyncCommandCursor,
+                 model: Type[Structure] | None,
                  typestrict: bool = True) -> None:
         self.cursor = cursor
         self.model = model
@@ -185,10 +187,13 @@ class DBCursor(Generic[StructureT]):
         return self
 
 
-    async def __anext__(self) -> StructureT:
+    async def __anext__(self) -> CursorDataT:
         doc = await self.cursor.__anext__()
         if self.model:
-            return deserialize(doc, self.model, self.typestrict)
+            return cast(
+                CursorDataT,
+                deserialize(doc, self.model, self.typestrict)
+            )
         return doc
 
 
@@ -203,30 +208,53 @@ class DBCursor(Generic[StructureT]):
     async def to_list(
         self,
         length: int | None = None
-    ) -> list[StructureT]:
+    ) -> list[CursorDataT]:
         docs = await self.cursor.to_list(length=length)
 
         if self.model:
             return [
-                deserialize(doc, self.model, self.typestrict)
-                for doc in docs
+                cast(
+                    CursorDataT,
+                    deserialize(doc, self.model, self.typestrict)
+                ) for doc in docs
             ]
         else:
             return docs
 
 
-    async def all(self) -> list[StructureT]:
+    async def all(self) -> list[CursorDataT]:
         return await self.to_list()
 
 
-    async def first(self) -> StructureT | None:
+    async def first(self) -> CursorDataT | None:
         doc = await self.cursor.next()
         if doc is None:
             return
 
         if self.model:
-            return deserialize(doc, self.model, self.typestrict)
+            return cast(
+                CursorDataT,
+                deserialize(doc, self.model, self.typestrict)
+            )
         return doc
+
+
+    async def close(self) -> None:
+        await self.cursor.close()
+
+
+
+class DBCursor(BaseCursor[StructureT], Generic[StructureT]):
+
+    def __init__(self,
+                 cursor: AsyncCursor,
+                 model: Type[StructureT],
+                 typestrict: bool = True) -> None:
+        super().__init__(
+            cursor=cursor,
+            model=model,
+            typestrict=typestrict
+        )
 
 
     def limit(self, n: int) -> Self:
@@ -249,5 +277,15 @@ class DBCursor(Generic[StructureT]):
         return self
 
 
-    async def close(self) -> None:
-        await self.cursor.close()
+
+class AggregationCursor(BaseCursor[AggreStructureT | RawData]):
+
+    def __init__(self,
+                 cursor: AsyncCursor,
+                 model: Type[AggreStructureT],
+                 typestrict: bool = True) -> None:
+        super().__init__(
+            cursor=cursor,
+            model=model,
+            typestrict=typestrict
+        )
