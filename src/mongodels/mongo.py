@@ -1,3 +1,5 @@
+import asyncio
+
 from typing import Generic, Any, Type, Self, cast
 
 from pymongo import AsyncMongoClient
@@ -94,19 +96,20 @@ class StructuredCollection(Generic[StructureT]):
 
     def find(self,
              filter: dict[str, Any],
-             projection: dict[str, Any] | None = None,
+             projection: dict[str, Any] | list[str] | None = None,
              *,
-             limit: int = -1,
+             limit: int = 0,
              skip: int = 0,
              **kwargs) -> FindCursor[StructureT]:
-        cursor = FindCursor(self,
-                            filter,
-                            projection=projection,
-                            limit=limit,
-                            skip=skip,
-                            typestrict=self.typestrict,
-                            params=kwargs)
-        return cursor
+        return FindCursor(
+            self,
+            filter,
+            projection=projection,
+            limit=limit,
+            skip=skip,
+            typestrict=self.typestrict,
+            params=kwargs
+        )
 
 
     async def find_one(self,
@@ -236,7 +239,7 @@ class StructuredCollection(Generic[StructureT]):
                           **kwargs) -> DeleteResult:
         result = await self.col.delete_many(
             filters,
-            kwargs
+            **kwargs
         )
         return result
 
@@ -245,7 +248,13 @@ class StructuredCollection(Generic[StructureT]):
                   pipeline: list[dict[str, Any]],
                   resultmodel: Type[AggreStructureT] | None = None,
                   **kwargs) -> AggregationCursor[AggreStructureT]:
-        return AggregationCursor[AggreStructureT](self, pipeline, resultmodel, True)
+        return AggregationCursor(
+            self,
+            pipeline,
+            resultmodel,
+            typestrict=self.typestrict,
+            params=kwargs
+        )
 
 
 
@@ -260,7 +269,8 @@ class BaseCursor(Generic[CursorDataT]):
         self.cursor: AsyncCursor | AsyncCommandCursor | None = None
         self.model = model
         self.typestrict = typestrict
-        self.params = params
+        self.params = dict(params or {})
+        self._cursor_lock = asyncio.Lock()
 
 
     def __aiter__(self) -> Self:
@@ -279,24 +289,33 @@ class BaseCursor(Generic[CursorDataT]):
         return doc
 
 
-    async def __aenter___(self) -> Self:
+    async def __aenter__(self) -> Self:
         return self
 
 
-    async def __aexit__(self) -> None:
+    async def __aexit__(self,
+                        exc_type: Any,
+                        exc_value: Any,
+                        traceback: Any) -> None:
         await self.close()
 
 
     async def _build_cursor(self) -> None:
         raise NotImplementedError(
-            "This Cursor class need a _build_cursor method")
+            "This Cursor class needs a _build_cursor method"
+        )
 
 
-    async def _ensure_cursor(self):
+    async def _ensure_cursor(self) -> AsyncCursor | AsyncCommandCursor:
+        async with self._cursor_lock:
+            if self.cursor is None:
+                await self._build_cursor()
+
         if self.cursor is None:
-            await self._build_cursor()
+            raise RuntimeError(
+                f"{type(self).__name__} failed to build its PyMongo cursor"
+            )
 
-        assert self.cursor
         return self.cursor
 
 
@@ -314,8 +333,7 @@ class BaseCursor(Generic[CursorDataT]):
                     deserialize(doc, self.model, self.typestrict)
                 ) for doc in docs
             ]
-        else:
-            return docs
+        return docs
 
 
     async def all(self) -> list[CursorDataT]:
@@ -326,7 +344,7 @@ class BaseCursor(Generic[CursorDataT]):
         cursor = await self._ensure_cursor()
         doc = await cursor.next()
         if doc is None:
-            return
+            return None
 
         if self.model:
             return cast(
@@ -337,7 +355,7 @@ class BaseCursor(Generic[CursorDataT]):
 
 
     async def close(self) -> None:
-        if self.cursor:
+        if self.cursor is not None:
             await self.cursor.close()
 
 
@@ -348,8 +366,8 @@ class FindCursor(BaseCursor[StructureT], Generic[StructureT]):
                  collection: StructuredCollection,
                  filter: dict[str, Any],
                  *,
-                 projection: dict[str, Any] | None = None,
-                 limit: int = -1,
+                 projection: dict[str, Any] | list[str] | None = None,
+                 limit: int = 0,
                  skip: int = 0,
                  typestrict: bool = True,
                  params: dict[str, Any] | None = None) -> None:
@@ -360,17 +378,39 @@ class FindCursor(BaseCursor[StructureT], Generic[StructureT]):
             params=params
         )
 
+        self.filter = filter
         self.doc_limit = limit
         self.skip_offset = skip
         self.projection = projection
 
-        self.sort_data: dict[str, int | None] = {}
+        self.sort_data: tuple[Any, int | str | None] | None = None
         self.where_code: str | BsonCode | None = None
         self.batch_s: int | None = None
 
 
     async def _build_cursor(self) -> None:
-        ...
+        cursor = self.collection.col.find(
+            filter=self.filter,
+            projection=self.projection,
+            limit=self.doc_limit,
+            skip=self.skip_offset,
+            **self.params
+        )
+
+        if self.where_code is not None:
+            cursor = cursor.where(self.where_code)
+
+        if self.sort_data is not None:
+            key, direction = self.sort_data
+            if direction is None:
+                cursor = cursor.sort(key)
+            else:
+                cursor = cursor.sort(key, direction)
+
+        if self.batch_s is not None:
+            cursor = cursor.batch_size(self.batch_s)
+
+        self.cursor = cursor
 
 
     def where(self, code: str | BsonCode) -> Self:
@@ -388,15 +428,16 @@ class FindCursor(BaseCursor[StructureT], Generic[StructureT]):
         return self
 
 
-    def project(self, projection: dict[str, Any]) -> Self:
+    def project(self,
+                projection: dict[str, Any] | list[str]) -> Self:
         self.projection = projection
         return self
 
 
     def sort(self,
-             key: str,
-             direction: int | None = None) -> Self:
-        self.sort_data[key] = direction
+             key: Any,
+             direction: int | str | None = None) -> Self:
+        self.sort_data = (key, direction)
         return self
 
 
@@ -412,11 +453,20 @@ class AggregationCursor(BaseCursor[AggreStructureT | RawData]):
                  collection: StructuredCollection,
                  pipeline: list[dict[str, Any]],
                  model: Type[AggreStructureT] | None,
-                 typestrict: bool = True) -> None:
+                 typestrict: bool = True,
+                 params: dict[str, Any] | None = None) -> None:
         super().__init__(
             collection=collection,
             model=model,
-            typestrict=typestrict
+            typestrict=typestrict,
+            params=params
         )
 
         self.pipeline = pipeline
+
+
+    async def _build_cursor(self) -> None:
+        self.cursor = await self.collection.col.aggregate(
+            self.pipeline,
+            **self.params
+        )
