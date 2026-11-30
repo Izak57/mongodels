@@ -1,4 +1,2 @@
-from .core import Structure
-from .mongo import (
-    StructuredDatabase, StructuredCollection
-)
+from .core import *
+from .mongo import *
