@@ -3,6 +3,8 @@ import asyncio
 from typing import Generic, Any, Type, Self, AsyncGenerator, cast
 
 from pymongo import AsyncMongoClient
+from pymongo.collation import Collation
+from pymongo.errors import InvalidOperation
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.asynchronous.cursor import AsyncCursor
@@ -19,7 +21,10 @@ from bson import Code as BsonCode
 from contextlib import asynccontextmanager
 
 from .core import Structure
-from .typin import StructureT, AggreStructureT, CursorDataT
+from .typin import (
+    StructureT, AggreStructureT, CursorDataT,
+    UnsetSentinel, _UNSET, isset
+)
 
 
 __all__ = [
@@ -30,6 +35,10 @@ __all__ = [
 
 
 type RawData = dict[str, Any]
+type IndexHint = str | list[tuple[str, int | str]]
+type CollationSpec = Collation | dict[str, Any] | None
+
+
 
 
 def deserialize(obj: Any,
@@ -418,9 +427,13 @@ class FindCursor(BaseCursor[StructureT], Generic[StructureT]):
         self.skip_offset = skip
         self.projection = projection
 
-        self.sort_data: tuple[Any, int | str | None] | None = None
-        self.where_code: str | BsonCode | None = None
-        self.batch_s: int | None = None
+        self.sort_data: tuple[Any, int | str | None] | UnsetSentinel = _UNSET
+        self.where_code: str | BsonCode | UnsetSentinel = _UNSET
+        self.batch_s: int | UnsetSentinel = _UNSET
+        self.comment_value: Any | UnsetSentinel = _UNSET
+        self.max_time_ms_value: int | UnsetSentinel = _UNSET
+        self.collation_data: CollationSpec | UnsetSentinel = _UNSET
+        self.hint_data: IndexHint | UnsetSentinel = _UNSET
 
 
     async def _build_cursor(self) -> None:
@@ -432,18 +445,30 @@ class FindCursor(BaseCursor[StructureT], Generic[StructureT]):
             **self.params
         )
 
-        if self.where_code is not None:
+        if isset(self.where_code):
             cursor = cursor.where(self.where_code)
 
-        if self.sort_data is not None:
+        if isset(self.sort_data):
             key, direction = self.sort_data
             if direction is None:
                 cursor = cursor.sort(key)
             else:
                 cursor = cursor.sort(key, direction)
 
-        if self.batch_s is not None:
+        if isset(self.batch_s):
             cursor = cursor.batch_size(self.batch_s)
+
+        if isset(self.hint_data):
+            cursor = cursor.hint(self.hint_data)
+
+        if isset(self.collation_data):
+            cursor = cursor.collation(self.collation_data)
+
+        if isset(self.max_time_ms_value):
+            cursor = cursor.max_time_ms(self.max_time_ms_value)
+
+        if isset(self.comment_value):
+            cursor = cursor.comment(self.comment_value)
 
         self.cursor = cursor
 
