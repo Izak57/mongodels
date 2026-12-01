@@ -1,18 +1,22 @@
 import asyncio
 
-from typing import Generic, Any, Type, Self, cast
+from typing import Generic, Any, Type, Self, AsyncGenerator, cast
 
 from pymongo import AsyncMongoClient
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.asynchronous.cursor import AsyncCursor
 from pymongo.asynchronous.command_cursor import AsyncCommandCursor
+from pymongo.asynchronous.client_session import AsyncClientSession
+from pymongo.read_concern import ReadConcern
+from pymongo.write_concern import WriteConcern
 from pymongo.results import (
     InsertOneResult, InsertManyResult,
     UpdateResult, DeleteResult
 )
 from pydantic import BaseModel
 from bson import Code as BsonCode
+from contextlib import asynccontextmanager
 
 from .core import Structure
 from .typin import StructureT, AggreStructureT, CursorDataT
@@ -71,6 +75,26 @@ class StructuredDatabase:
             model,
             collection=self.database.get_collection(name)
         )
+    
+
+    @asynccontextmanager
+    async def transaction(
+        self,
+        *,
+        read_concern: ReadConcern | None = None,
+        write_concern: WriteConcern | None = None,
+        read_preference: Any = None,
+        max_commit_time_ms: int | None = None,
+    ) -> AsyncGenerator[AsyncClientSession]:
+
+        async with self.mongoclient.start_session() as session:
+            async with await session.start_transaction(
+                read_concern=read_concern,
+                write_concern=write_concern,
+                read_preference=read_preference,
+                max_commit_time_ms=max_commit_time_ms,
+            ):
+                yield session
 
 
 
@@ -349,7 +373,11 @@ class BaseCursor(Generic[CursorDataT]):
 
     async def first(self) -> CursorDataT | None:
         cursor = await self._ensure_cursor()
-        doc = await cursor.next()
+        try:
+            doc = await cursor.next()
+        except StopAsyncIteration:
+            return None
+
         if doc is None:
             return None
 
