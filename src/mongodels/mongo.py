@@ -286,11 +286,11 @@ class StructuredCollection(Generic[StructureT]):
              *,
              limit: int = 0,
              skip: int = 0,
-             result_model: None,
-             **kwargs) -> FindCursor[StructureT]:
+             result_model: None = None,
+             **kwargs: Any) -> FindCursor[StructureT]:
         ...
-    
-    
+
+
     @overload
     def find(self,
              filter: dict[str, Any],
@@ -299,7 +299,7 @@ class StructuredCollection(Generic[StructureT]):
              limit: int = 0,
              skip: int = 0,
              result_model: Type[ModelT],
-             **kwargs) -> FindCursor[ModelT]:
+             **kwargs: Any) -> FindCursor[ModelT]:
         ...
 
 
@@ -309,8 +309,8 @@ class StructuredCollection(Generic[StructureT]):
              *,
              limit: int = 0,
              skip: int = 0,
-             result_model: None,
-             **kwargs) -> FindCursor[StructureT]:
+             result_model: Type[ModelT] | None = None,
+             **kwargs: Any) -> FindCursor[Any]:
         """Build a lazy query cursor for documents matching ``filter``.
         
         The native PyMongo cursor is created when the returned cursor is first consumed. Query options are forwarded to ``AsyncCollection.find``.
@@ -320,13 +320,15 @@ class StructuredCollection(Generic[StructureT]):
             projection: Optional inclusion or exclusion projection.
             limit: Maximum number of documents to return; ``0`` means no limit.
             skip: Number of matching documents to skip.
+            result_model: Optional model used to validate the results. Defaults to the collection model.
             **kwargs: Additional options accepted by PyMongo's ``find``.
         
         Returns:
-            A lazy ``FindCursor`` that deserializes results as ``model``."""
+            A lazy ``FindCursor`` that deserializes results using the selected model."""
+        model: Type[Any] = self.model if result_model is None else result_model
         return FindCursor(
             self,
-            result_model or self.model,
+            model,
             filter,
             projection=projection,
             limit=limit,
@@ -334,7 +336,6 @@ class StructuredCollection(Generic[StructureT]):
             typestrict=self.typestrict,
             params=kwargs
         )
-
 
     async def find_one(self,
                        filter: dict[str, Any],
