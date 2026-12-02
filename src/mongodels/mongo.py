@@ -1,3 +1,8 @@
+"""Asynchronous MongoDB collection and cursor wrappers backed by PyMongo.
+
+The module keeps MongoDB filters, updates and aggregation stages native while
+validating documents through Pydantic."""
+
 import asyncio
 
 from typing import Generic, Any, Type, Self, AsyncGenerator, cast
@@ -44,24 +49,54 @@ type CollationSpec = Collation | dict[str, Any] | None
 def deserialize(obj: Any,
                 model: Type[StructureT],
                 typestrict: bool = True) -> StructureT:
+    """Validate a MongoDB document as an instance of ``model``.
+    
+    Args:
+        obj: Raw document returned by PyMongo.
+        model: Pydantic ``Structure`` subclass used for validation.
+        typestrict: Whether Pydantic should validate in strict mode.
+    
+    Returns:
+        A validated instance of ``model``.
+    
+    Raises:
+        pydantic.ValidationError: If the document does not satisfy the model."""
     return model.model_validate(
         obj, strict=typestrict
     )
 
 
 def serialize(obj: Structure | dict[str, Any]) -> dict[str, Any]:
+    """Convert a model or mapping into a document suitable for PyMongo.
+    
+    Pydantic models are dumped in Python mode so values such as datetimes and other BSON-compatible Python objects are not JSON-encoded. Mappings are returned unchanged."""
     if isinstance(obj, BaseModel):
         return obj.model_dump(mode="python")
     return obj
 
 
 class StructuredDatabase:
+    """A lightweight wrapper around an asynchronous PyMongo database.
+    
+    Create it from an existing ``AsyncMongoClient`` or from a MongoDB URI. Use ``create_collection`` to obtain a model-aware collection wrapper and ``transaction`` to run operations inside a transaction."""
+
 
     def __init__(self,
                  mongoclient: AsyncMongoClient | None = None,
                  uri: str | None = None,
                  *,
                  database: AsyncDatabase | str):
+        """Initialize the wrapper and select the database to use.
+        
+        Args:
+            mongoclient: Existing asynchronous client to reuse.
+            uri: MongoDB connection URI. When provided, a new client is created.
+            database: Database name or an existing ``AsyncDatabase`` instance.
+        
+        Raises:
+            ValueError: If neither ``mongoclient`` nor ``uri`` is provided.
+        
+        When both ``uri`` and ``mongoclient`` are provided, ``uri`` takes precedence."""
         if not (mongoclient or uri):
             raise ValueError("Either mongoclient or uri should"
                              "be defined using StructuredDatabase.")
@@ -80,6 +115,14 @@ class StructuredDatabase:
     def create_collection(self,
                           model: Type[StructureT],
                           name: str) -> StructuredCollection[StructureT]:
+        """Create a typed wrapper for a MongoDB collection.
+        
+        Args:
+            model: ``Structure`` subclass used to validate returned documents.
+            name: Name of the MongoDB collection.
+        
+        Returns:
+            A ``StructuredCollection`` bound to this database and model."""
         return StructuredCollection(
             model,
             collection=self.database.get_collection(name)
@@ -95,6 +138,18 @@ class StructuredDatabase:
         read_preference: Any = None,
         max_commit_time_ms: int | None = None,
     ) -> AsyncGenerator[AsyncClientSession]:
+        """Start a session and transaction, yielding the session to the caller.
+        
+        Pass the yielded session explicitly as ``session=`` to every collection operation that should participate in the transaction. Operations are not automatically bound to the session. PyMongo commits on normal context exit and aborts when an exception escapes the context.
+        
+        Args:
+            read_concern: Optional transaction read concern.
+            write_concern: Optional transaction write concern.
+            read_preference: Optional transaction read preference.
+            max_commit_time_ms: Optional commit time limit in milliseconds.
+        
+        Yields:
+            The ``AsyncClientSession`` associated with the transaction."""
 
         async with self.mongoclient.start_session() as session:
             async with await session.start_transaction(
@@ -108,12 +163,22 @@ class StructuredDatabase:
 
 
 class StructuredCollection(Generic[StructureT]):
+    """A model-aware wrapper around a PyMongo ``AsyncCollection``.
+    
+    Documents read by this wrapper are validated against ``model`` and model instances passed to insert operations are serialized before being sent to MongoDB. The native collection is available through ``col``. A few native collection methods, including ``bulk_write``, ``distinct`` and ``drop``, are exposed directly and retain their PyMongo behavior."""
+
 
     def __init__(self,
                  model: Type[StructureT],
                  collection: AsyncCollection,
                  *,
                  primary_key: str | None = None) -> None:
+        """Bind a Pydantic model to an asynchronous MongoDB collection.
+        
+        Args:
+            model: ``Structure`` subclass representing documents in the collection.
+            collection: Native PyMongo asynchronous collection.
+            primary_key: Field used by ``get``; defaults to MongoDB's ``_id``."""
         self.model = model
         self.col = collection
         self.typestrict: bool = True
@@ -129,6 +194,9 @@ class StructuredCollection(Generic[StructureT]):
 
 
     def _deseri(self, obj: Any) -> StructureT | None:
+        """Validate a raw document with the collection's model.
+        
+        ``None`` is returned unchanged, which lets find-and-modify methods preserve the driver's not-found result."""
         if obj is None:
             return None
         return deserialize(obj, self.model, self.typestrict)
@@ -141,6 +209,19 @@ class StructuredCollection(Generic[StructureT]):
              limit: int = 0,
              skip: int = 0,
              **kwargs) -> FindCursor[StructureT]:
+        """Build a lazy query cursor for documents matching ``filter``.
+        
+        The native PyMongo cursor is created when the returned cursor is first consumed. Query options are forwarded to ``AsyncCollection.find``.
+        
+        Args:
+            filter: MongoDB filter document.
+            projection: Optional inclusion or exclusion projection.
+            limit: Maximum number of documents to return; ``0`` means no limit.
+            skip: Number of matching documents to skip.
+            **kwargs: Additional options accepted by PyMongo's ``find``.
+        
+        Returns:
+            A lazy ``FindCursor`` that deserializes results as ``model``."""
         return FindCursor(
             self,
             filter,
@@ -155,6 +236,14 @@ class StructuredCollection(Generic[StructureT]):
     async def find_one(self,
                        filter: dict[str, Any],
                        **kwargs) -> StructureT | None:
+        """Find and validate the first document matching ``filter``.
+        
+        Args:
+            filter: MongoDB filter document.
+            **kwargs: Additional options accepted by PyMongo's ``find_one``.
+        
+        Returns:
+            A model instance, or ``None`` when no document matches."""
         doc = await self.col.find_one(filter, **kwargs)
         return self._deseri(doc)
 
@@ -162,6 +251,16 @@ class StructuredCollection(Generic[StructureT]):
     async def get(self,
                   id: Any,
                   **kwargs) -> StructureT | None:
+        """Find a document by the configured primary key.
+        
+        Uses ``primary_key`` when one was configured, otherwise ``_id``.
+        
+        Args:
+            id: Value to match against the primary-key field.
+            **kwargs: Additional options forwarded to ``find_one``.
+        
+        Returns:
+            A model instance, or ``None`` when no document matches."""
         key = self.primary_key or "_id"
         obj = await self.find_one({key: id}, **kwargs)
         return obj
@@ -170,6 +269,14 @@ class StructuredCollection(Generic[StructureT]):
     async def count_documents(self,
                               filter: dict[str, Any],
                               **kwargs) -> int:
+        """Return the number of documents matching ``filter``.
+        
+        Args:
+            filter: MongoDB filter document.
+            **kwargs: Additional options accepted by PyMongo's ``count_documents``.
+        
+        Returns:
+            The exact count reported by MongoDB."""
         n = await self.col.count_documents(filter, **kwargs)
         return n
 
@@ -177,6 +284,14 @@ class StructuredCollection(Generic[StructureT]):
     async def insert_many(self,
                           objs: list[StructureT | dict[str, Any]],
                           **kwargs) -> InsertManyResult:
+        """Serialize and insert multiple model instances or document mappings.
+        
+        Args:
+            objs: Documents to insert.
+            **kwargs: Additional options accepted by PyMongo's ``insert_many``.
+        
+        Returns:
+            PyMongo's ``InsertManyResult``."""
         serialized = [serialize(obj) for obj in objs]
         result = await self.col.insert_many(serialized, **kwargs)
         return result
@@ -185,6 +300,14 @@ class StructuredCollection(Generic[StructureT]):
     async def insert_one(self,
                          obj: StructureT,
                          **kwargs) -> InsertOneResult:
+        """Serialize and insert one model instance.
+        
+        Args:
+            obj: Model instance to insert.
+            **kwargs: Additional options accepted by PyMongo's ``insert_one``.
+        
+        Returns:
+            PyMongo's ``InsertOneResult``."""
         serialized = serialize(obj)
         result = await self.col.insert_one(serialized, **kwargs)
         return result
@@ -196,6 +319,18 @@ class StructuredCollection(Generic[StructureT]):
                          *,
                          upsert: bool = False,
                          **kwargs) -> UpdateResult:
+        """Update the first document matching ``filters``.
+        
+        The filter and update document use MongoDB's native query and update syntax.
+        
+        Args:
+            filters: MongoDB filter document.
+            update: MongoDB update document or update pipeline.
+            upsert: Insert a new document when no document matches.
+            **kwargs: Additional options accepted by PyMongo's ``update_one``.
+        
+        Returns:
+            PyMongo's ``UpdateResult``."""
         result = await self.col.update_one(
             filters,
             update,
@@ -211,6 +346,18 @@ class StructuredCollection(Generic[StructureT]):
                           *,
                           upsert: bool = False,
                           **kwargs) -> UpdateResult:
+        """Update all documents matching ``filters``.
+        
+        The filter and update document use MongoDB's native query and update syntax.
+        
+        Args:
+            filters: MongoDB filter document.
+            update: MongoDB update document or update pipeline.
+            upsert: Insert a new document when no document matches.
+            **kwargs: Additional options accepted by PyMongo's ``update_many``.
+        
+        Returns:
+            PyMongo's ``UpdateResult``."""
         result = await self.col.update_many(
             filters,
             update,
@@ -226,6 +373,18 @@ class StructuredCollection(Generic[StructureT]):
                           *,
                           upsert: bool = False,
                           **kwargs) -> UpdateResult:
+        """Replace the first document matching ``filters`` with ``replacement``.
+        
+        Unlike update operations, ``replacement`` describes the complete new document rather than update operators.
+        
+        Args:
+            filters: MongoDB filter document.
+            replacement: Replacement document.
+            upsert: Insert the replacement when no document matches.
+            **kwargs: Additional options accepted by PyMongo's ``replace_one``.
+        
+        Returns:
+            PyMongo's ``UpdateResult``."""
         result = await self.col.replace_one(
             filters,
             replacement,
@@ -239,6 +398,17 @@ class StructuredCollection(Generic[StructureT]):
                                   filter: dict[str, Any],
                                   update: dict[str, Any],
                                   **kwargs):
+        """Atomically update the first matching document and return the selected version.
+        
+        The returned raw document is validated against the collection model. Use PyMongo's ``return_document`` option in ``kwargs`` to choose whether the before or after image is returned.
+        
+        Args:
+            filter: MongoDB filter document.
+            update: MongoDB update document or update pipeline.
+            **kwargs: Options accepted by PyMongo's ``find_one_and_update``.
+        
+        Returns:
+            The returned model instance, or ``None`` if no document matched."""
         doc = await self.col.find_one_and_update(
             filter, update, **kwargs
         )
@@ -248,6 +418,14 @@ class StructuredCollection(Generic[StructureT]):
     async def find_one_and_delete(self,
                                   filter: dict[str, Any],
                                   **kwargs):
+        """Atomically delete and return the first document matching ``filter``.
+        
+        Args:
+            filter: MongoDB filter document.
+            **kwargs: Options accepted by PyMongo's ``find_one_and_delete``.
+        
+        Returns:
+            The deleted model instance, or ``None`` if no document matched."""
         doc = await self.col.find_one_and_delete(
             filter, **kwargs
         )
@@ -258,6 +436,17 @@ class StructuredCollection(Generic[StructureT]):
                                    filter: dict[str, Any],
                                    replacement: dict[str, Any],
                                    **kwargs):
+        """Atomically replace the first matching document and return the selected version.
+        
+        The returned raw document is validated against the collection model. Use PyMongo's ``return_document`` option in ``kwargs`` to choose the before or after image.
+        
+        Args:
+            filter: MongoDB filter document.
+            replacement: Complete replacement document.
+            **kwargs: Options accepted by PyMongo's ``find_one_and_replace``.
+        
+        Returns:
+            The returned model instance, or ``None`` if no document matched."""
         doc = await self.col.find_one_and_replace(
             filter, replacement, **kwargs
         )
@@ -267,6 +456,14 @@ class StructuredCollection(Generic[StructureT]):
     async def delete_one(self,
                          filters: dict[str, Any],
                          **kwargs) -> DeleteResult:
+        """Delete the first document matching ``filters``.
+        
+        Args:
+            filters: MongoDB filter document.
+            **kwargs: Additional options accepted by PyMongo's ``delete_one``.
+        
+        Returns:
+            PyMongo's ``DeleteResult``."""
         result = await self.col.delete_one(
             filters,
             **kwargs
@@ -277,6 +474,14 @@ class StructuredCollection(Generic[StructureT]):
     async def delete_many(self,
                           filters: dict[str, Any],
                           **kwargs) -> DeleteResult:
+        """Delete all documents matching ``filters``.
+        
+        Args:
+            filters: MongoDB filter document.
+            **kwargs: Additional options accepted by PyMongo's ``delete_many``.
+        
+        Returns:
+            PyMongo's ``DeleteResult``."""
         result = await self.col.delete_many(
             filters,
             **kwargs
@@ -288,6 +493,17 @@ class StructuredCollection(Generic[StructureT]):
                   pipeline: list[dict[str, Any]],
                   resultmodel: Type[AggreStructureT] | None = None,
                   **kwargs) -> AggregationCursor[AggreStructureT]:
+        """Build a lazy aggregation cursor for the supplied pipeline.
+        
+        The pipeline stages are passed through to MongoDB unchanged. When ``resultmodel`` is provided, each result is validated against that model; otherwise aggregation results are returned as raw dictionaries.
+        
+        Args:
+            pipeline: MongoDB aggregation pipeline.
+            resultmodel: Optional model describing the aggregation result shape.
+            **kwargs: Additional options accepted by PyMongo's ``aggregate``.
+        
+        Returns:
+            A lazy ``AggregationCursor``."""
         return AggregationCursor(
             self,
             pipeline,
@@ -299,12 +515,23 @@ class StructuredCollection(Generic[StructureT]):
 
 
 class BaseCursor(Generic[CursorDataT, CursorT]):
+    """Shared asynchronous cursor wrapper used by find and aggregation queries.
+    
+    It creates the underlying PyMongo cursor lazily, supports asynchronous iteration and list retrieval, and optionally validates each returned document against a Pydantic model."""
+
 
     def __init__(self,
                  collection: StructuredCollection,
                  model: Type[Structure] | None,
                  typestrict: bool = True,
                  params: dict[str, Any] | None = None) -> None:
+        """Initialize cursor state without creating the underlying PyMongo cursor.
+        
+        Args:
+            collection: Structured collection that owns the query.
+            model: Model used to validate results, or ``None`` for raw documents.
+            typestrict: Whether model validation should use strict mode.
+            params: Options to forward when the native cursor is constructed."""
         self.collection = collection
         self.cursor: CursorT | None = None
         self.model = model
@@ -314,10 +541,15 @@ class BaseCursor(Generic[CursorDataT, CursorT]):
 
 
     def __aiter__(self) -> Self:
+        """Return this cursor as its own asynchronous iterator."""
         return self
 
 
     async def __anext__(self) -> CursorDataT:
+        """Fetch the next document and deserialize it when a model is configured.
+        
+        Raises:
+            StopAsyncIteration: When the underlying cursor is exhausted."""
         cursor = await self._ensure_cursor()
         doc = await cursor.__anext__()
 
@@ -330,6 +562,7 @@ class BaseCursor(Generic[CursorDataT, CursorT]):
 
 
     async def __aenter__(self) -> Self:
+        """Enter an asynchronous context manager and return this cursor."""
         return self
 
 
@@ -337,16 +570,21 @@ class BaseCursor(Generic[CursorDataT, CursorT]):
                         exc_type: Any,
                         exc_value: Any,
                         traceback: Any) -> None:
+        """Close the cursor when leaving an asynchronous context manager."""
         await self.close()
 
 
     async def _build_cursor(self) -> None:
+        """Construct the native PyMongo cursor. Subclasses must implement this method."""
         raise NotImplementedError(
             "This Cursor class needs a _build_cursor method"
         )
 
 
     async def _ensure_cursor(self) -> AsyncCursor | AsyncCommandCursor:
+        """Create the native cursor on first use and return the cached cursor.
+        
+        A lock prevents concurrent callers from constructing multiple native cursors for the same wrapper."""
         async with self._cursor_lock:
             if self.cursor is None:
                 await self._build_cursor()
@@ -363,6 +601,15 @@ class BaseCursor(Generic[CursorDataT, CursorT]):
         self,
         length: int | None = None
     ) -> list[CursorDataT]:
+        """Return up to ``length`` remaining documents as a list.
+        
+        If ``length`` is ``None``, consume all remaining documents. The cursor's position advances as documents are read.
+        
+        Args:
+            length: Maximum number of documents to retrieve, or ``None`` for all.
+        
+        Returns:
+            Documents deserialized when a result model is configured."""
         cursor = await self._ensure_cursor()
         docs = await cursor.to_list(length=length)
 
@@ -377,10 +624,14 @@ class BaseCursor(Generic[CursorDataT, CursorT]):
 
 
     async def all(self) -> list[CursorDataT]:
+        """Consume and return all documents remaining in this cursor."""
         return await self.to_list()
 
 
     async def first(self) -> CursorDataT | None:
+        """Return the next document, or ``None`` if the cursor is exhausted.
+        
+        This consumes one document and advances the cursor."""
         cursor = await self._ensure_cursor()
         try:
             doc = await cursor.next()
@@ -399,12 +650,19 @@ class BaseCursor(Generic[CursorDataT, CursorT]):
 
 
     async def close(self) -> None:
+        """Close the underlying PyMongo cursor if it has been created.
+        
+        Calling this before the first query operation is safe and does nothing."""
         if self.cursor is not None:
             await self.cursor.close()
 
 
 
 class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
+    """Lazy cursor returned by ``StructuredCollection.find``.
+    
+    Query modifiers configure the pending find operation and are applied when the native cursor is built. Results are validated using the collection's model."""
+
 
     def __init__(self,
                  collection: StructuredCollection,
@@ -415,6 +673,16 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
                  skip: int = 0,
                  typestrict: bool = True,
                  params: dict[str, Any] | None = None) -> None:
+        """Store the find query and its options without contacting MongoDB.
+        
+        Args:
+            collection: Structured collection to query.
+            filter: MongoDB filter document.
+            projection: Optional inclusion or exclusion projection.
+            limit: Maximum number of matching documents; ``0`` means unlimited.
+            skip: Number of matching documents to skip.
+            typestrict: Whether returned documents are strictly validated.
+            params: Additional options forwarded to the native ``find`` call."""
         super().__init__(
             collection=collection,
             model=collection.model,
@@ -439,6 +707,7 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
 
 
     async def _build_cursor(self) -> None:
+        """Create the native find cursor and apply the configured query modifiers."""
         cursor = self.collection.col.find(
             filter=self.filter,
             projection=self.projection,
@@ -476,6 +745,13 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
 
 
     def where(self, code: str | BsonCode) -> Self:
+        """Add a JavaScript ``$where`` predicate to the query.
+        
+        Args:
+            code: JavaScript source or BSON Code object used by MongoDB.
+        
+        Returns:
+            This cursor, allowing the query to be chained."""
         if self.cursor is not None:
             self.cursor.where(code)
 
@@ -484,6 +760,15 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
 
 
     def limit(self, n: int) -> Self:
+        """Set the maximum number of documents returned by this query.
+        
+        A value of ``0`` removes the limit, following PyMongo semantics.
+        
+        Args:
+            n: Maximum number of documents to return.
+        
+        Returns:
+            This cursor."""
         if self.cursor is not None:
             self.cursor.limit(n)
 
@@ -492,6 +777,13 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
 
 
     def skip(self, n: int) -> Self:
+        """Set the number of matching documents to skip before returning results.
+        
+        Args:
+            n: Number of documents to skip.
+        
+        Returns:
+            This cursor."""
         if self.cursor is not None:
             self.cursor.skip(n)
 
@@ -501,6 +793,15 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
 
     def project(self,
                 projection: dict[str, Any] | list[str]) -> Self:
+        """Set the fields included in or excluded from the query results.
+        
+        Configure the projection before the native cursor is created; changing it after the query has started cannot alter the server-side projection.
+        
+        Args:
+            projection: MongoDB projection document or list of included field names.
+        
+        Returns:
+            This cursor."""
         self.projection = projection
         return self
 
@@ -508,6 +809,14 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
     def sort(self,
              key: Any,
              direction: int | str | None = None) -> Self:
+        """Sort query results by one field or by an ordered list of fields.
+        
+        Args:
+            key: Field name or PyMongo sort specification.
+            direction: Optional direction for a single field, such as ``1`` or ``-1``.
+        
+        Returns:
+            This cursor."""
         if self.cursor is not None:
             cursor = cast(AsyncCursor, self.cursor)
             if direction is None:
@@ -520,6 +829,15 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
 
 
     def batch_size(self, size: int) -> Self:
+        """Set the number of documents requested in each cursor batch.
+        
+        This controls network fetching batches, not the total number of results.
+        
+        Args:
+            size: Requested batch size.
+        
+        Returns:
+            This cursor."""
         if self.cursor is not None:
             self.cursor.batch_size(size)
 
@@ -528,6 +846,13 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
 
 
     def hint(self, index: IndexHint | None) -> Self:
+        """Tell MongoDB which index to use for this query.
+        
+        Args:
+            index: Index name or key specification; ``None`` clears the hint.
+        
+        Returns:
+            This cursor."""
         if self.cursor is not None:
             self.cursor.hint(index)
 
@@ -536,6 +861,13 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
 
 
     def collation(self, collation: CollationSpec) -> Self:
+        """Set the collation used for string comparisons in this query.
+        
+        Args:
+            collation: A PyMongo ``Collation``, collation document, or ``None``.
+        
+        Returns:
+            This cursor."""
         if self.cursor is not None:
             self.cursor.collation(collation)
 
@@ -544,6 +876,13 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
 
 
     def max_time_ms(self, max_time_ms: int | None) -> Self:
+        """Set the maximum server-side execution time for this query in milliseconds.
+        
+        Args:
+            max_time_ms: Time limit in milliseconds, or ``None`` to clear it.
+        
+        Returns:
+            This cursor."""
         if self.cursor is not None:
             self.cursor.max_time_ms(max_time_ms)
 
@@ -553,6 +892,10 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
 
 
 class AggregationCursor(BaseCursor[AggreStructureT | RawData, AsyncCommandCursor]):
+    """Lazy cursor for aggregation pipeline results.
+    
+    The aggregation command is issued on first consumption. When a result model is supplied, each pipeline result is validated against that model; otherwise raw BSON-decoded dictionaries are returned."""
+
 
     def __init__(self,
                  collection: StructuredCollection,
@@ -560,6 +903,14 @@ class AggregationCursor(BaseCursor[AggreStructureT | RawData, AsyncCommandCursor
                  model: Type[AggreStructureT] | None,
                  typestrict: bool = True,
                  params: dict[str, Any] | None = None) -> None:
+        """Store the aggregation pipeline and optional result model.
+        
+        Args:
+            collection: Structured collection on which to run the aggregation.
+            pipeline: MongoDB aggregation pipeline.
+            model: Model used to validate each aggregation result, or ``None``.
+            typestrict: Whether model validation should use strict mode.
+            params: Additional options forwarded to PyMongo's ``aggregate``."""
         super().__init__(
             collection=collection,
             model=model,
@@ -571,6 +922,7 @@ class AggregationCursor(BaseCursor[AggreStructureT | RawData, AsyncCommandCursor
 
 
     async def _build_cursor(self) -> None:
+        """Execute the aggregation command and cache its native command cursor."""
         self.cursor = await self.collection.col.aggregate(
             self.pipeline,
             **self.params
