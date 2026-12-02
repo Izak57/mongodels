@@ -1,8 +1,8 @@
 import asyncio
 
 from typing import (
-    Any, Self, Generic, Type, TypeVar,
-    AsyncGenerator, cast
+    Any, Self, Generic, Type,
+    AsyncGenerator, cast, overload
 )
 
 from pymongo import AsyncMongoClient
@@ -25,7 +25,7 @@ from math import ceil
 
 from .core import Structure
 from .typin import (
-    StructureT, AggreStructureT, CursorDataT, CursorT,
+    StructureT, ModelT, AggreStructureT, CursorDataT, CursorT,
     UnsetSentinel, _UNSET, isset
 )
 
@@ -241,15 +241,40 @@ class StructuredCollection(Generic[StructureT]):
         return deserialize(obj, self.model, self.typestrict)
 
 
+    @overload
     def find(self,
              filter: dict[str, Any],
              projection: dict[str, Any] | list[str] | None = None,
              *,
              limit: int = 0,
              skip: int = 0,
+             result_model: None,
+             **kwargs) -> FindCursor[StructureT]:
+        ...
+
+    @overload
+    def find(self,
+             filter: dict[str, Any],
+             projection: dict[str, Any] | list[str] | None = None,
+             *,
+             limit: int = 0,
+             skip: int = 0,
+             result_model: Type[ModelT],
+             **kwargs) -> FindCursor[ModelT]:
+        ...
+
+
+    def find(self,
+             filter,
+             projection,
+             *,
+             limit,
+             skip,
+             result_model = None,
              **kwargs) -> FindCursor[StructureT]:
         return FindCursor(
             self,
+            result_model or self.model,
             filter,
             projection=projection,
             limit=limit,
@@ -540,6 +565,7 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
 
     def __init__(self,
                  collection: StructuredCollection,
+                 model: Type[StructureT],
                  filter: dict[str, Any],
                  *,
                  projection: dict[str, Any] | list[str] | None = None,
@@ -549,7 +575,7 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
                  params: dict[str, Any] | None = None) -> None:
         super().__init__(
             collection=collection,
-            model=collection.model,
+            model=model,
             typestrict=typestrict,
             params=params
         )

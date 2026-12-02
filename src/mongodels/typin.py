@@ -7,6 +7,7 @@ from .core import Structure
 
 
 StructureT = TypeVar("StructureT", bound=Structure)
+ModelT = TypeVar("ModelT", bound=Structure)
 AggreStructureT = TypeVar("AggreStructureT", bound=Structure)
 CursorDataT = TypeVar("CursorDataT")
 CursorT = TypeVar("CursorT", AsyncCursor, AsyncCommandCursor)
