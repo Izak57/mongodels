@@ -22,7 +22,7 @@ from contextlib import asynccontextmanager
 
 from .core import Structure
 from .typin import (
-    StructureT, AggreStructureT, CursorDataT,
+    StructureT, AggreStructureT, CursorDataT, CursorT,
     UnsetSentinel, _UNSET, isset
 )
 
@@ -298,7 +298,7 @@ class StructuredCollection(Generic[StructureT]):
 
 
 
-class BaseCursor(Generic[CursorDataT]):
+class BaseCursor(Generic[CursorDataT, CursorT]):
 
     def __init__(self,
                  collection: StructuredCollection,
@@ -306,7 +306,7 @@ class BaseCursor(Generic[CursorDataT]):
                  typestrict: bool = True,
                  params: dict[str, Any] | None = None) -> None:
         self.collection = collection
-        self.cursor: AsyncCursor | AsyncCommandCursor | None = None
+        self.cursor: CursorT | None = None
         self.model = model
         self.typestrict = typestrict
         self.params = dict(params or {})
@@ -404,7 +404,7 @@ class BaseCursor(Generic[CursorDataT]):
 
 
 
-class FindCursor(BaseCursor[StructureT], Generic[StructureT]):
+class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
 
     def __init__(self,
                  collection: StructuredCollection,
@@ -431,9 +431,11 @@ class FindCursor(BaseCursor[StructureT], Generic[StructureT]):
         self.where_code: str | BsonCode | UnsetSentinel = _UNSET
         self.batch_s: int | UnsetSentinel = _UNSET
         self.comment_value: Any | UnsetSentinel = _UNSET
-        self.max_time_ms_value: int | UnsetSentinel = _UNSET
+        self.max_time_ms_value: int | None | UnsetSentinel = _UNSET
         self.collation_data: CollationSpec | UnsetSentinel = _UNSET
-        self.hint_data: IndexHint | UnsetSentinel = _UNSET
+        self.hint_data: IndexHint | None | UnsetSentinel = _UNSET
+
+        self.cursor: AsyncCursor | None
 
 
     async def _build_cursor(self) -> None:
@@ -474,16 +476,25 @@ class FindCursor(BaseCursor[StructureT], Generic[StructureT]):
 
 
     def where(self, code: str | BsonCode) -> Self:
+        if self.cursor is not None:
+            self.cursor.where(code)
+
         self.where_code = code
         return self
 
 
     def limit(self, n: int) -> Self:
+        if self.cursor is not None:
+            self.cursor.limit(n)
+
         self.doc_limit = n
         return self
 
 
     def skip(self, n: int) -> Self:
+        if self.cursor is not None:
+            self.cursor.skip(n)
+
         self.skip_offset = n
         return self
 
@@ -497,17 +508,51 @@ class FindCursor(BaseCursor[StructureT], Generic[StructureT]):
     def sort(self,
              key: Any,
              direction: int | str | None = None) -> Self:
+        if self.cursor is not None:
+            cursor = cast(AsyncCursor, self.cursor)
+            if direction is None:
+                cursor.sort(key)
+            else:
+                cursor.sort(key, direction)
+
         self.sort_data = (key, direction)
         return self
 
 
     def batch_size(self, size: int) -> Self:
+        if self.cursor is not None:
+            self.cursor.batch_size(size)
+
         self.batch_s = size
         return self
 
 
+    def hint(self, index: IndexHint | None) -> Self:
+        if self.cursor is not None:
+            self.cursor.hint(index)
 
-class AggregationCursor(BaseCursor[AggreStructureT | RawData]):
+        self.hint_data = index
+        return self
+
+
+    def collation(self, collation: CollationSpec) -> Self:
+        if self.cursor is not None:
+            self.cursor.collation(collation)
+
+        self.collation_data = collation
+        return self
+
+
+    def max_time_ms(self, max_time_ms: int | None) -> Self:
+        if self.cursor is not None:
+            self.cursor.max_time_ms(max_time_ms)
+
+        self.max_time_ms_value = max_time_ms
+        return self
+
+
+
+class AggregationCursor(BaseCursor[AggreStructureT | RawData, AsyncCommandCursor]):
 
     def __init__(self,
                  collection: StructuredCollection,
