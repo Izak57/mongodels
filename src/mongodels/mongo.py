@@ -303,6 +303,7 @@ class StructuredCollection(Generic[StructureT]):
             A lazy ``FindCursor`` that deserializes results as ``model``."""
         return FindCursor(
             self,
+            result_model or self.model,
             filter,
             projection=projection,
             limit=limit,
