@@ -272,9 +272,9 @@ class StructuredCollection(Generic[StructureT]):
              skip,
              result_model = None,
              **kwargs) -> FindCursor[StructureT]:
-        return FindCursor(
-            self,
-            result_model or self.model,
+            return FindCursor(
+                self,
+                result_model or self.model,
             filter,
             projection=projection,
             limit=limit,
