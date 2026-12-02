@@ -50,7 +50,9 @@ def deserialize(obj: Any,
     Proxy of model_validate with strict option.
     """
     return model.model_validate(
-        obj, strict=typestrict
+        obj,
+        strict=typestrict,
+        by_alias=True
     )
 
 
