@@ -288,6 +288,29 @@ class StructuredCollection(Generic[StructureT]):
              skip: int = 0,
              result_model: None,
              **kwargs) -> FindCursor[StructureT]:
+        ...
+    
+    
+    @overload
+    def find(self,
+             filter: dict[str, Any],
+             projection: dict[str, Any] | list[str] | None = None,
+             *,
+             limit: int = 0,
+             skip: int = 0,
+             result_model: Type[ModelT],
+             **kwargs) -> FindCursor[ModelT]:
+        ...
+
+
+    def find(self,
+             filter: dict[str, Any],
+             projection: dict[str, Any] | list[str] | None = None,
+             *,
+             limit: int = 0,
+             skip: int = 0,
+             result_model: None,
+             **kwargs) -> FindCursor[StructureT]:
         """Build a lazy query cursor for documents matching ``filter``.
         
         The native PyMongo cursor is created when the returned cursor is first consumed. Query options are forwarded to ``AsyncCollection.find``.
