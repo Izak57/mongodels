@@ -45,12 +45,19 @@ type CollationSpec = Collation | dict[str, Any] | None
 def deserialize(obj: Any,
                 model: Type[StructureT],
                 typestrict: bool = True) -> StructureT:
+    """
+    Deserialize a dictionary into a Pydantic model instance.
+    Proxy of model_validate with strict option.
+    """
     return model.model_validate(
         obj, strict=typestrict
     )
 
 
 def serialize(obj: Structure | dict[str, Any]) -> dict[str, Any]:
+    """
+    Ensure that the object is serialized into a dictionary.
+    """
     if isinstance(obj, BaseModel):
         return obj.model_dump(mode="python")
     return obj
@@ -58,6 +65,10 @@ def serialize(obj: Structure | dict[str, Any]) -> dict[str, Any]:
 
 
 class CursorPage(Generic[StructureT]):
+    """
+    Represents a page of results from a MongoDB query,
+    along with pagination information.
+    """
 
     def __init__(self,
                  cursor: FindCursor[StructureT],
@@ -86,8 +97,12 @@ class CursorPage(Generic[StructureT]):
     
 
     async def next_page(self) -> CursorPage[StructureT] | None:
+        """
+        Go to the next page of results, if available.
+        """
         cursor = self.cursor.skip(self.page * self.page_size)
         next_items = await cursor.to_list(length=self.page_size)
+
         if not next_items:
             return None
 
@@ -102,6 +117,9 @@ class CursorPage(Generic[StructureT]):
 
 
     async def previous_page(self) -> CursorPage[StructureT] | None:
+        """
+        Get backwards one page of results, if available.
+        """
         if not self.has_previous:
             return None
 
@@ -120,12 +138,20 @@ class CursorPage(Generic[StructureT]):
 
 
 class StructuredDatabase:
+    """
+    Represents a structured database,
+    linked with a Pydantic model and a Pymongo client.
+    """
 
     def __init__(self,
                  mongoclient: AsyncMongoClient | None = None,
                  uri: str | None = None,
                  *,
                  database: AsyncDatabase | str):
+        """
+        Defines the database, either by passing
+        an existing AsyncMongoClient or a URI string.
+        """
         if not (mongoclient or uri):
             raise ValueError("Either mongoclient or uri should"
                              "be defined using StructuredDatabase.")
@@ -144,6 +170,10 @@ class StructuredDatabase:
     def create_collection(self,
                           model: Type[StructureT],
                           name: str) -> StructuredCollection[StructureT]:
+        """
+        Creates a structured collection based on the provided
+        Pydantic model and collection name.
+        """
         return StructuredCollection(
             model,
             collection=self.database.get_collection(name)
@@ -159,7 +189,9 @@ class StructuredDatabase:
         read_preference: Any = None,
         max_commit_time_ms: int | None = None,
     ) -> AsyncGenerator[AsyncClientSession]:
-
+        """
+        Creates an asynchronous context manager for a MongoDB transaction.
+        """
         async with self.mongoclient.start_session() as session:
             async with await session.start_transaction(
                 read_concern=read_concern,
@@ -172,12 +204,21 @@ class StructuredDatabase:
 
 
 class StructuredCollection(Generic[StructureT]):
+    """
+    Represents a MongoDB collection linked
+    with a Pydantic model, providing methods for
+    CRUD operations and queries with type safety.
+    """
 
     def __init__(self,
                  model: Type[StructureT],
                  collection: AsyncCollection,
                  *,
                  primary_key: str | None = None) -> None:
+        """
+        Initializes a structured collection with the given Pydantic model,
+        MongoDB collection, and optional primary key field.
+        """
         self.model = model
         self.col = collection
         self.typestrict: bool = True
