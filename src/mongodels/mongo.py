@@ -634,6 +634,7 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
     def project(self,
                 projection: dict[str, Any] | list[str]) -> Self:
         self.projection = projection
+        self.cursor = None # Reset cursor to rebuild with new projection
         return self
 
 
