@@ -1,10 +1,12 @@
 import asyncio
 
-from typing import Generic, Any, Type, Self, AsyncGenerator, cast
+from typing import (
+    Any, Self, Generic, Type, TypeVar,
+    AsyncGenerator, cast
+)
 
 from pymongo import AsyncMongoClient
 from pymongo.collation import Collation
-from pymongo.errors import InvalidOperation
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.asynchronous.cursor import AsyncCursor
@@ -19,6 +21,7 @@ from pymongo.results import (
 from pydantic import BaseModel
 from bson import Code as BsonCode
 from contextlib import asynccontextmanager
+from math import ceil
 
 from .core import Structure
 from .typin import (
@@ -37,6 +40,7 @@ __all__ = [
 type RawData = dict[str, Any]
 type IndexHint = str | list[tuple[str, int | str]]
 type CollationSpec = Collation | dict[str, Any] | None
+DCursorT = TypeVar("DCursorT", "FindCursor", "AggregationCursor")
 
 
 
@@ -53,6 +57,69 @@ def serialize(obj: Structure | dict[str, Any]) -> dict[str, Any]:
     if isinstance(obj, BaseModel):
         return obj.model_dump(mode="python")
     return obj
+
+
+
+class CursorPage(Generic[StructureT]):
+
+    def __init__(self,
+                 cursor: FindCursor[StructureT],
+                 items: list[StructureT],
+                 page: int = 1,
+                 page_size: int = 10,
+                 total: int | None = None) -> None:
+        self.cursor = cursor
+        self.items = items
+        self.page_size = page_size
+        self.page = page
+        self.total = total
+
+
+    @property
+    def has_previous(self) -> bool:
+        return self.page > 1
+
+
+    @property
+    def total_pages(self) -> int | None:
+        if self.total is None:
+            return None
+
+        return ceil(self.total / self.page_size)
+    
+
+    async def next_page(self) -> CursorPage[StructureT] | None:
+        cursor = self.cursor.skip(self.page * self.page_size)
+        next_items = await cursor.to_list(length=self.page_size)
+        if not next_items:
+            return None
+
+        next_page = CursorPage(
+            cursor=cursor,
+            items=next_items,
+            page=self.page + 1,
+            page_size=self.page_size,
+            total=self.total
+        )
+        return next_page
+
+
+    async def previous_page(self) -> CursorPage[StructureT] | None:
+        if not self.has_previous:
+            return None
+
+        prev_page_num = self.page - 1
+        cursor = self.cursor.skip((prev_page_num - 1) * self.page_size)
+        prev_items = await cursor.to_list(length=self.page_size)
+
+        prev_page = CursorPage(
+            cursor=cursor,
+            items=prev_items,
+            page=prev_page_num,
+            page_size=self.page_size,
+            total=self.total
+        )
+        return prev_page
 
 
 class StructuredDatabase:
@@ -157,6 +224,31 @@ class StructuredCollection(Generic[StructureT]):
                        **kwargs) -> StructureT | None:
         doc = await self.col.find_one(filter, **kwargs)
         return self._deseri(doc)
+    
+
+    async def pagniate(self,
+                       filter: dict[str, Any],
+                       page_size: int,
+                       *,
+                       page: int = 0,
+                       **kwargs) -> CursorPage[StructureT]:
+        cursor = self.find(
+            filter,
+            limit=page_size,
+            skip=page * page_size,
+            **kwargs
+        )
+    
+        items = await cursor.to_list(length=page_size)
+        total_count = await self.count_documents(filter, **kwargs)
+
+        return CursorPage(
+            cursor=cursor,
+            items=items,
+            page=page + 1,
+            page_size=page_size,
+            total=total_count
+        )
 
 
     async def get(self,
