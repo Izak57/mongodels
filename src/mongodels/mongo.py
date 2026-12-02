@@ -40,9 +40,6 @@ __all__ = [
 type RawData = dict[str, Any]
 type IndexHint = str | list[tuple[str, int | str]]
 type CollationSpec = Collation | dict[str, Any] | None
-DCursorT = TypeVar("DCursorT", "FindCursor", "AggregationCursor")
-
-
 
 
 def deserialize(obj: Any,
