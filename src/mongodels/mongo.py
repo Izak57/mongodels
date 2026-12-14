@@ -270,6 +270,12 @@ class StructuredCollection(Generic[StructureT]):
         self.count = self.count_documents
 
 
+    @property
+    def collection(self) -> AsyncCollection:
+        """Same as .col attribute (pymongo collection instance)"""
+        return self.col
+
+
     def _deseri(self, obj: Any) -> StructureT | None:
         """Validate a raw document with the collection's model.
         
@@ -440,6 +446,10 @@ class StructuredCollection(Generic[StructureT]):
         serialized = serialize(obj)
         result = await self.col.insert_one(serialized, **kwargs)
         return result
+
+
+    async def insert(self, *objs: StructureT | dict[str, Any]) -> InsertManyResult:
+        return await self.insert_many(list(objs))
 
 
     async def update_one(self,
