@@ -49,7 +49,7 @@ type CollationSpec = Collation | dict[str, Any] | None
 
 def deserialize(obj: Any,
                 model: Type[StructureT],
-                typestrict: bool = True) -> StructureT:
+                typestrict: bool = False) -> StructureT:
     """Validate a MongoDB document as an instance of ``model``.
     
     Args:
@@ -258,7 +258,7 @@ class StructuredCollection(Generic[StructureT]):
             primary_key: Field used by ``get``; defaults to MongoDB's ``_id``."""
         self.model = model
         self.col = collection
-        self.typestrict: bool = True
+        self.typestrict: bool = False
         self.primary_key = primary_key
 
         self.bulk_write = self.col.bulk_write
@@ -662,7 +662,7 @@ class BaseCursor(Generic[CursorDataT, CursorT]):
     def __init__(self,
                  collection: StructuredCollection,
                  model: Type[Structure] | None,
-                 typestrict: bool = True,
+                 typestrict: bool = False,
                  params: dict[str, Any] | None = None) -> None:
         """Initialize cursor state without creating the underlying PyMongo cursor.
         
@@ -811,7 +811,7 @@ class FindCursor(BaseCursor[StructureT, AsyncCursor], Generic[StructureT]):
                  projection: dict[str, Any] | list[str] | None = None,
                  limit: int = 0,
                  skip: int = 0,
-                 typestrict: bool = True,
+                 typestrict: bool = False,
                  params: dict[str, Any] | None = None) -> None:
         """Store the find query and its options without contacting MongoDB.
         
@@ -1042,7 +1042,7 @@ class AggregationCursor(BaseCursor[AggreStructureT | RawData, AsyncCommandCursor
                  collection: StructuredCollection,
                  pipeline: list[dict[str, Any]],
                  model: Type[AggreStructureT] | None,
-                 typestrict: bool = True,
+                 typestrict: bool = False,
                  params: dict[str, Any] | None = None) -> None:
         """Store the aggregation pipeline and optional result model.
         
