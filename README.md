@@ -331,6 +331,54 @@ The transaction is committed when the context exits normally. If an exception es
 
 Optional transaction settings such as read concern, write concern, read preference, and maximum commit time can be passed to `transaction()`.
 
+## FastAPI API serialization (optional)
+
+Mongodels can apply a dedicated API representation to Structure instances,
+including when they are nested inside dictionaries or lists. This is separate
+from the model's normal Pydantic serialization used by MongoDB.
+
+Override apiserialize() on a structure to control the public representation:
+
+```python
+from fastapi import FastAPI
+from mongodels import Structure, useapp
+
+
+class User(Structure):
+    id: str
+    name: str
+    token: str
+
+    def apiserialize(self, privacy: str | None = None):
+        return {
+            "userId": self.id,
+            "username": self.name,
+        }
+
+
+app = useapp(FastAPI())
+
+
+@app.get("/users")
+async def get_users():
+    users = [
+        User(id="1", name="Alice", token="private"),
+        User(id="2", name="Bob", token="private"),
+    ]
+    return {"users": users}
+```
+
+The response contains only userId and username; the token field is not
+exposed. The same hook is applied to a structure returned directly or nested
+at any depth inside dictionaries and lists.
+
+useapp(app) configures a compatible default JSON response and patches FastAPI's
+encoder references, matching Aasu's integration pattern. FastAPI is optional;
+install it separately in applications that use this feature.
+When a route declares a response_model, FastAPI validates and serializes that
+response model first. In that case, put the custom output shape in the response
+model's Pydantic serializers instead.
+
 ## Validation and serialization
 
 Mongodels uses Pydantic for document validation:
